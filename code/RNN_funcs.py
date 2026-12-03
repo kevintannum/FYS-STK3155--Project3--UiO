@@ -11,6 +11,7 @@ import matplotlib.pyplot as plt
 import seaborn as sns
 import random
 from scipy.stats import t, ttest_ind
+from itertools import combinations
 
 from sklearn.metrics import (
     average_precision_score,
@@ -3627,30 +3628,69 @@ def print_initialization_loss_table(summary):
     return loss_table
 
 
-def print_optimizer_loss_table(summary):
+def print_optimizer_loss_table(summary, results, p_adjust="holm"):
     """
-    Print validation loss and standard deviation for each optimizer.
+    Printer validation loss per optimizer og utfører parvise, parede
+    t-tester mellom optimizerne basert på validation loss per CV-fold.
 
     Parameters
     ----------
     summary : pd.DataFrame
-        Summary returned from compare_rnn_optimizers_cv().
+        Summary returnert fra compare_rnn_optimizers_cv().
+    results : pd.DataFrame
+        Fold-spesifikke resultater returnert fra
+        compare_rnn_optimizers_cv().
+    p_adjust : {"none", "bonferroni", "holm"}, default="holm"
+        Korreksjon for multiple testing av de parvise t-testene.
+
+    Returns
+    -------
+    loss_table : pd.DataFrame
+        Oppsummering av validation loss per optimizer.
+    ttest_table : pd.DataFrame
+        Resultater fra parvise parede t-tester.
     """
-    required_columns = {
+    required_summary_columns = {
         "optimizer",
         "learning_rate",
         "mean_val_loss",
         "std_val_loss",
     }
 
-    missing_columns = required_columns - set(summary.columns)
+    missing_summary_columns = (
+        required_summary_columns - set(summary.columns)
+    )
 
-    if missing_columns:
+    if missing_summary_columns:
         raise ValueError(
             "summary mangler nødvendige kolonner: "
-            f"{sorted(missing_columns)}"
+            f"{sorted(missing_summary_columns)}"
         )
 
+    required_results_columns = {
+        "optimizer",
+        "fold",
+        "final_val_loss",
+    }
+
+    missing_results_columns = (
+        required_results_columns - set(results.columns)
+    )
+
+    if missing_results_columns:
+        raise ValueError(
+            "results mangler nødvendige kolonner: "
+            f"{sorted(missing_results_columns)}"
+        )
+
+    if p_adjust not in {"none", "bonferroni", "holm"}:
+        raise ValueError(
+            "p_adjust må være én av: 'none', 'bonferroni' eller 'holm'."
+        )
+
+    # -------------------------------------------------
+    # Tabell med gjennomsnittlig validation loss
+    # -------------------------------------------------
     loss_table = (
         summary[
             [
@@ -3672,7 +3712,7 @@ def print_optimizer_loss_table(summary):
     )
 
     print("\nValidation loss by optimizer")
-    print("-" * 55)
+    print("-" * 70)
 
     print(
         loss_table.to_string(
@@ -3681,7 +3721,110 @@ def print_optimizer_loss_table(summary):
         )
     )
 
-    return loss_table
+    # -------------------------------------------------
+    # Paret t-test: optimizerne sammenlignes fold for fold
+    # -------------------------------------------------
+    loss_by_fold = results.pivot(
+        index="fold",
+        columns="optimizer",
+        values="final_val_loss",
+    )
+
+    optimizers = list(loss_by_fold.columns)
+    ttest_rows = []
+
+    for optimizer_a, optimizer_b in combinations(optimizers, 2):
+        paired_losses = loss_by_fold[
+            [optimizer_a, optimizer_b]
+        ].dropna()
+
+        losses_a = paired_losses[optimizer_a]
+        losses_b = paired_losses[optimizer_b]
+
+        if len(paired_losses) < 2:
+            raise ValueError(
+                f"For få felles folds til å teste "
+                f"{optimizer_a} mot {optimizer_b}."
+            )
+
+        t_statistic, p_value = ttest_rel(
+            losses_a,
+            losses_b,
+        )
+
+        differences = losses_a - losses_b
+
+        ttest_rows.append(
+            {
+                "Optimizer A": optimizer_a,
+                "Optimizer B": optimizer_b,
+                "Number of folds": len(paired_losses),
+                "Mean loss difference (A - B)": differences.mean(),
+                "t statistic": t_statistic,
+                "p value": p_value,
+            }
+        )
+
+    ttest_table = pd.DataFrame(ttest_rows)
+
+    # -------------------------------------------------
+    # Korreksjon for flere parvise hypotesetester
+    # -------------------------------------------------
+    number_of_tests = len(ttest_table)
+
+    if p_adjust == "none":
+        ttest_table["Adjusted p value"] = ttest_table["p value"]
+
+    elif p_adjust == "bonferroni":
+        ttest_table["Adjusted p value"] = np.minimum(
+            ttest_table["p value"] * number_of_tests,
+            1.0,
+        )
+
+    elif p_adjust == "holm":
+        # Holm-Bonferroni: mindre konservativ enn vanlig Bonferroni.
+        sorted_indices = ttest_table["p value"].sort_values().index
+        adjusted_p_values = pd.Series(
+            index=ttest_table.index,
+            dtype=float,
+        )
+
+        running_max = 0.0
+
+        for rank, index in enumerate(sorted_indices):
+            raw_p_value = ttest_table.loc[index, "p value"]
+            adjusted_p_value = min(
+                raw_p_value * (number_of_tests - rank),
+                1.0,
+            )
+
+            # Holm-korrigerte p-verdier skal være monotont økende.
+            running_max = max(running_max, adjusted_p_value)
+            adjusted_p_values.loc[index] = running_max
+
+        ttest_table["Adjusted p value"] = adjusted_p_values
+
+    ttest_table["Significant at 0.05"] = (
+        ttest_table["Adjusted p value"] < 0.05
+    )
+
+    print("\nPairwise paired t-tests for validation loss")
+    print("-" * 120)
+    print(
+        ttest_table.to_string(
+            index=False,
+            float_format=lambda value: f"{value:.6f}",
+        )
+    )
+
+    print(
+        "\nTolkning av differanse: "
+        "Negativ verdi betyr at Optimizer A har lavere validation loss "
+        "enn Optimizer B."
+    )
+
+    return loss_table, ttest_table
+
 
 
 def print_rnn_dataset_sizes(data):
