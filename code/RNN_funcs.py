@@ -9,10 +9,21 @@ import pandas as pd
 from read_data import build_shared_datasets
 import matplotlib.pyplot as plt
 import seaborn as sns
-from sklearn.metrics import confusion_matrix, ConfusionMatrixDisplay, roc_curve, roc_auc_score, log_loss
 import random
+from scipy.stats import t, ttest_ind
 
-from sklearn.metrics import roc_auc_score
+from sklearn.metrics import (
+    average_precision_score,
+    confusion_matrix,
+    fbeta_score,
+    precision_score,
+    recall_score,
+    roc_auc_score,
+    roc_curve,
+    ConfusionMatrixDisplay,
+    log_loss
+)
+
 
 from sklearn.metrics import (
     average_precision_score,
@@ -1904,6 +1915,7 @@ def plot_sequence_length_vs_metrics(
     nodes_per_layer=25,
     rnn_type="gru",
     dropout=0.2,
+    initialization="default",
     epochs=10,
     batch_size=32,
     optimizer="adam",
@@ -1916,90 +1928,116 @@ def plot_sequence_length_vs_metrics(
     seed=3155,
 ):
     """
-    Plot out-of-fold ROC-AUC and binary cross-entropy loss by sequence length.
+    Plot cross-validated ROC-AUC and BCE loss by sequence length.
 
-    Sequence length is defined as the number of CDMs (rows) in an event
-    before the two-day cutoff.
+    Each event receives an out-of-fold prediction: its prediction is made by
+    a model trained without that event.
 
-    Each event receives an out-of-fold prediction. This means that the model
-    predicting an event has not seen that event during training.
+    Events are divided into integer sequence-length intervals. For every
+    interval, ROC-AUC and BCE loss are calculated separately for each CV fold.
 
-    The range from the shortest to the longest observed sequence is divided
-    into `n_bins` integer intervals. The intervals are made as equally sized
-    as possible. If the integer range cannot be divided evenly, the first
-    intervals receive one additional sequence length.
-
-    Example: if lengths range from 1 to 23 and n_bins=5, the groups are:
-
-    1–5, 6–10, 11–15, 16–19, 20–23
+    The bar height is the mean metric across folds. Error bars show the
+    standard deviation across folds, consistent with the other CV plots.
 
     Parameters
     ----------
     data : dict
         Output from build_shared_datasets().
+
     hidden_layers : int or list[int]
-        Number of recurrent layers, or a list of hidden units per layer.
+        Number of recurrent layers, or list of hidden units per layer.
+
     nodes_per_layer : int
-        Number of hidden units per layer when hidden_layers is an integer.
+        Number of hidden units per recurrent layer if hidden_layers is an int.
+
     rnn_type : {"rnn", "gru", "lstm"}
-        Type of recurrent neural network.
+        Recurrent-layer type.
+
     dropout : float
         Dropout probability.
+
+    initialization : {"default", "xavier", "he", "lecun"}
+        Weight-initialization method passed to RNNClassifier.
+
     epochs : int
         Number of training epochs per cross-validation fold.
+
     batch_size : int
-        Batch size used during training and prediction.
+        Training and prediction batch size.
+
     optimizer : str
-        Optimizer name, for example "adam", "adamw", "sgd", or "rmsprop".
+        Optimizer name, for example "adam", "rmsprop", or "sgd".
+
     learning_rate : float
-        Learning rate used by the optimizer.
+        Optimizer learning rate.
+
     class_weight : float or None
-        Positive class weight. If None, it is estimated separately from the
-        training partition in each cross-validation fold.
+        Positive-class weight. If None, it is calculated separately from
+        the fitting part of each CV fold.
+
     penalty : {None, "l1", "l2"}
-        Weight regularization type.
+        Weight-regularization type.
+
     penalty_strength : float
         Regularization strength.
+
     n_bins : int
         Number of integer sequence-length intervals.
+
     device : str or None
         Device used for training, for example "cpu", "cuda", or None.
+
     seed : int
         Base random seed.
 
     Returns
     -------
     event_results : pd.DataFrame
-        One row per training event, including out-of-fold prediction,
-        sequence length, and sequence-length group.
+        One row per event with sequence length, label, out-of-fold prediction,
+        CV fold, and sequence-length bin.
+
     summary : pd.DataFrame
-        ROC-AUC, binary cross-entropy loss, event counts, and positive-case
-        counts for each sequence-length group.
+        Mean metric and standard deviation across CV folds for each
+        sequence-length group.
     """
+    valid_initializations = {
+        "default",
+        "xavier",
+        "he",
+        "lecun",
+    }
+
+    if initialization not in valid_initializations:
+        raise ValueError(
+            "initialization must be one of "
+            f"{sorted(valid_initializations)}."
+        )
+
     if not isinstance(n_bins, int) or n_bins < 1:
         raise ValueError("n_bins must be a positive integer.")
 
     X_train = data["sequences"]["train"]
-    y_train = np.asarray(data["y_class"]["train"])
+    y_train = np.asarray(data["y_class"]["train"]).astype(int)
     cv_folds = data["cv_folds"]
     input_size = len(data["sequence_columns"])
 
     n_events = len(X_train)
 
-    # Each event receives one prediction when it is validation data.
+    # Stores one out-of-fold probability per event.
     oof_probabilities = np.full(
         n_events,
         np.nan,
         dtype=float,
     )
 
+    # Stores which fold predicted each event.
     fold_numbers = np.full(
         n_events,
         -1,
         dtype=int,
     )
 
-    # Sequence length equals the number of CDMs/rows in each event.
+    # Sequence length equals the number of CDMs/rows in an event.
     sequence_lengths = np.asarray(
         [len(sequence) for sequence in X_train],
         dtype=int,
@@ -2008,31 +2046,36 @@ def plot_sequence_length_vs_metrics(
     minimum_length = int(sequence_lengths.min())
     maximum_length = int(sequence_lengths.max())
 
-    # Include both endpoints. For example, 1 through 23 contains 23 lengths.
     number_of_possible_lengths = (
         maximum_length - minimum_length + 1
     )
 
     if n_bins > number_of_possible_lengths:
         raise ValueError(
-            "n_bins cannot be larger than the number of possible "
-            "integer sequence lengths. "
-            f"Observed sequence-length range is "
-            f"{minimum_length}–{maximum_length}."
+            "n_bins cannot exceed the number of possible integer "
+            "sequence lengths. "
+            f"Observed range: {minimum_length}–{maximum_length}."
         )
 
+    # ---------------------------------------------------------
+    # Train one RNN per fold and collect OOF predictions.
+    # ---------------------------------------------------------
     for fold_number, (fit_idx, val_idx) in enumerate(
         cv_folds,
         start=1,
     ):
-        print(f"Training CV fold {fold_number}/{len(cv_folds)}")
+        print(
+            f"Training CV fold {fold_number}/{len(cv_folds)} "
+            f"| initialization: {initialization}"
+        )
 
-        X_fit = [X_train[i] for i in fit_idx]
-        X_val = [X_train[i] for i in val_idx]
+        X_fit = [X_train[index] for index in fit_idx]
+        X_val = [X_train[index] for index in val_idx]
 
         y_fit = y_train[fit_idx]
         y_val = y_train[val_idx]
 
+        # Class weight is estimated from fitting data only.
         if class_weight is None:
             n_positive = np.sum(y_fit == 1)
             n_negative = np.sum(y_fit == 0)
@@ -2053,6 +2096,7 @@ def plot_sequence_length_vs_metrics(
             nodes_per_layer=nodes_per_layer,
             rnn_type=rnn_type,
             dropout=dropout,
+            initialization=initialization,
             device=device,
         )
 
@@ -2081,7 +2125,7 @@ def plot_sequence_length_vs_metrics(
     if np.isnan(oof_probabilities).any():
         raise RuntimeError(
             "Some events are missing out-of-fold predictions. "
-            "Check that the CV folds cover all training events."
+            "Check that cv_folds covers every training event."
         )
 
     event_results = pd.DataFrame(
@@ -2093,12 +2137,9 @@ def plot_sequence_length_vs_metrics(
         }
     )
 
-    # Divide possible integer lengths as evenly as possible.
-    #
-    # Example:
-    # 23 possible lengths and 5 bins:
-    # base_width = 4, remainder = 3
-    # bin widths = [5, 5, 5, 4, 4]
+    # ---------------------------------------------------------
+    # Create equally sized integer sequence-length bins.
+    # ---------------------------------------------------------
     base_width, remainder = divmod(
         number_of_possible_lengths,
         n_bins,
@@ -2127,8 +2168,7 @@ def plot_sequence_length_vs_metrics(
         for start, end in zip(bin_starts, bin_ends)
     ]
 
-    # Half-integer edges assign integer sequence lengths to inclusive bins.
-    # Example for 1–5 and 6–10: 0.5, 5.5, 10.5.
+    # Half-integer bin boundaries preserve inclusive integer intervals.
     bin_edges = [minimum_length - 0.5] + [
         end + 0.5
         for end in bin_ends
@@ -2142,35 +2182,61 @@ def plot_sequence_length_vs_metrics(
         ordered=True,
     )
 
+    # ---------------------------------------------------------
+    # Calculate AUC and BCE loss separately for each fold
+    # inside each sequence-length group.
+    # ---------------------------------------------------------
     rows = []
 
     for length_bin, group in event_results.groupby(
         "length_bin",
         observed=True,
     ):
-        y_group = group["y_true"].to_numpy()
-        p_group = group["y_probability"].to_numpy()
+        fold_rows = []
 
-        # ROC-AUC requires at least one observation from each class.
-        if len(np.unique(y_group)) < 2:
-            auc = np.nan
-        else:
-            auc = roc_auc_score(
-                y_group,
-                p_group,
+        for fold_number, fold_group in group.groupby(
+            "fold",
+            observed=True,
+        ):
+            y_fold = fold_group["y_true"].to_numpy()
+            p_fold = fold_group["y_probability"].to_numpy()
+
+            # BCE loss requires probabilities strictly inside (0, 1).
+            p_fold_clipped = np.clip(
+                p_fold,
+                1e-7,
+                1 - 1e-7,
             )
 
-        probabilities_clipped = np.clip(
-            p_group,
-            1e-7,
-            1 - 1e-7,
-        )
+            fold_bce_loss = log_loss(
+                y_fold,
+                p_fold_clipped,
+                labels=[0, 1],
+            )
 
-        bce_loss = log_loss(
-            y_group,
-            probabilities_clipped,
-            labels=[0, 1],
-        )
+            # ROC-AUC requires both classes in this fold/bin combination.
+            if len(np.unique(y_fold)) < 2:
+                fold_auc = np.nan
+            else:
+                fold_auc = roc_auc_score(
+                    y_fold,
+                    p_fold,
+                )
+
+            fold_rows.append(
+                {
+                    "fold": fold_number,
+                    "n_events": len(fold_group),
+                    "n_positive_cases": int(y_fold.sum()),
+                    "auc": fold_auc,
+                    "bce_loss": fold_bce_loss,
+                }
+            )
+
+        fold_metrics = pd.DataFrame(fold_rows)
+
+        valid_auc = fold_metrics["auc"].dropna()
+        valid_loss = fold_metrics["bce_loss"].dropna()
 
         rows.append(
             {
@@ -2185,9 +2251,23 @@ def plot_sequence_length_vs_metrics(
                     group["sequence_length"].max()
                 ),
                 "n_events": len(group),
-                "n_positive_cases": int(y_group.sum()),
-                "auc": auc,
-                "bce_loss": bce_loss,
+                "n_positive_cases": int(
+                    group["y_true"].sum()
+                ),
+                "n_folds_auc": len(valid_auc),
+                "mean_auc": valid_auc.mean()
+                if len(valid_auc) > 0
+                else np.nan,
+                "std_auc": valid_auc.std(ddof=1)
+                if len(valid_auc) > 1
+                else np.nan,
+                "n_folds_loss": len(valid_loss),
+                "mean_bce_loss": valid_loss.mean()
+                if len(valid_loss) > 0
+                else np.nan,
+                "std_bce_loss": valid_loss.std(ddof=1)
+                if len(valid_loss) > 1
+                else np.nan,
             }
         )
 
@@ -2197,26 +2277,44 @@ def plot_sequence_length_vs_metrics(
         "min_sequence_length",
     ).reset_index(drop=True)
 
+    # Error bars are standard deviations between the CV folds.
+    # A group with only one valid fold gets an error bar of zero.
+    auc_error = summary["std_auc"].fillna(0.0).to_numpy()
+
+    bce_error = summary["std_bce_loss"].fillna(0.0).to_numpy()
+
     x_positions = np.arange(len(summary))
 
     fig, axes = plt.subplots(
         nrows=1,
         ncols=2,
-        figsize=(15, 5),
+        figsize=(16, 6),
     )
 
-    # ROC-AUC plot.
+    # ---------------------------------------------------------
+    # ROC-AUC
+    # ---------------------------------------------------------
     axes[0].bar(
         x_positions,
-        summary["auc"],
+        summary["mean_auc"],
+        yerr=auc_error,
         color="steelblue",
         edgecolor="black",
+        width=0.60,
+        capsize=5,
+        error_kw={
+            "ecolor": "black",
+            "elinewidth": 1.5,
+            "capthick": 1.5,
+        },
     )
 
-    axes[0].set_ylim(0.0, 1.0)
-    axes[0].set_title("Out-of-fold ROC-AUC by sequence length")
+    axes[0].set_ylim(0.0, 1.2)
+    axes[0].set_title(
+        "Cross-validated ROC-AUC by sequence length"
+    )
     axes[0].set_xlabel("Sequence length group (number of CDMs)")
-    axes[0].set_ylabel("ROC-AUC")
+    axes[0].set_ylabel("Mean ROC-AUC across CV folds")
     axes[0].set_xticks(x_positions)
     axes[0].set_xticklabels(
         summary["length_bin"],
@@ -2225,19 +2323,29 @@ def plot_sequence_length_vs_metrics(
     )
     axes[0].grid(axis="y", alpha=0.3)
 
-    # Binary cross-entropy plot.
+    # ---------------------------------------------------------
+    # Binary cross-entropy loss
+    # ---------------------------------------------------------
     axes[1].bar(
         x_positions,
-        summary["bce_loss"],
+        summary["mean_bce_loss"],
+        yerr=bce_error,
         color="indianred",
         edgecolor="black",
+        width=0.60,
+        capsize=5,
+        error_kw={
+            "ecolor": "black",
+            "elinewidth": 1.5,
+            "capthick": 1.5,
+        },
     )
 
     axes[1].set_title(
-        "Out-of-fold binary cross-entropy loss by sequence length"
+        "Cross-validated BCE loss by sequence length"
     )
     axes[1].set_xlabel("Sequence length group (number of CDMs)")
-    axes[1].set_ylabel("Binary cross-entropy loss")
+    axes[1].set_ylabel("Mean BCE loss across CV folds")
     axes[1].set_xticks(x_positions)
     axes[1].set_xticklabels(
         summary["length_bin"],
@@ -2246,19 +2354,27 @@ def plot_sequence_length_vs_metrics(
     )
     axes[1].grid(axis="y", alpha=0.3)
 
-    # Add event counts and positive-case counts above the bars.
-    for axis, values in zip(
+    # Add sample sizes above the relevant error bar.
+    for axis, values, errors in zip(
         axes,
-        [summary["auc"], summary["bce_loss"]],
+        [
+            summary["mean_auc"],
+            summary["mean_bce_loss"],
+        ],
+        [
+            auc_error,
+            bce_error,
+        ],
     ):
         for index, value in enumerate(values):
             if not np.isnan(value):
-                axis.text(
-                    index,
-                    value,
+                axis.annotate(
                     f"Events: {summary.loc[index, 'n_events']}\n"
-                    f"Positive cases: "
+                    f"Positive: "
                     f"{summary.loc[index, 'n_positive_cases']}",
+                    xy=(index, value + errors[index]),
+                    xytext=(0, 4),
+                    textcoords="offset points",
                     ha="center",
                     va="bottom",
                     fontsize=8,
@@ -2270,7 +2386,9 @@ def plot_sequence_length_vs_metrics(
     return event_results, summary
 
 
-    import random
+
+
+import random
 
 import numpy as np
 import pandas as pd
@@ -2766,3 +2884,1113 @@ def plot_precision_recall_curve(
     plt.show()
 
     return precision, recall, thresholds, average_precision
+
+def choose_rnn_decision_threshold(
+    data,
+    hidden_layers=1,
+    nodes_per_layer=25,
+    rnn_type="gru",
+    dropout=0.2,
+    epochs=10,
+    batch_size=32,
+    optimizer="adam",
+    learning_rate=1e-4,
+    class_weight=None,
+    penalty="l2",
+    penalty_strength=1e-5,
+    recall_target=0.95,
+    n_threshold_quantiles=801,
+    device=None,
+    seed=3155,
+):
+    """
+    Select decision thresholds from out-of-fold predictions for RNNClassifier.
+
+    The threshold is selected using only training/development data and must be
+    frozen before evaluating the final model on the test set.
+
+    Two rules are evaluated:
+    1. Maximum F2 score.
+    2. Highest threshold with recall >= recall_target.
+
+    Parameters
+    ----------
+    data : dict
+        Output from build_shared_datasets(). Must contain:
+        - data["sequences"]["train"]
+        - data["y_class"]["train"]
+        - data["cv_folds"]
+        - data["sequence_columns"]
+
+    hidden_layers, nodes_per_layer, rnn_type, dropout :
+        RNNClassifier architecture arguments.
+
+    epochs, batch_size, optimizer, learning_rate :
+        Training settings.
+
+    class_weight : float or None
+        Positive-class weight. If None, it is estimated separately within
+        the training partition of every CV fold.
+
+    penalty : {None, "l1", "l2"}
+        Regularization type.
+
+    penalty_strength : float
+        Regularization strength.
+
+    recall_target : float, default=0.95
+        Required recall for the safety-first threshold.
+
+    n_threshold_quantiles : int, default=801
+        Number of quantiles used to construct the threshold grid.
+
+    device : str or None
+        For example "cpu", "cuda", or None.
+
+    seed : int
+        Base random seed.
+
+    Returns
+    -------
+    event_results : pd.DataFrame
+        One row per training event with true label, OOF probability, fold,
+        and predictions under the selected threshold rules.
+
+    threshold_sweep : pd.DataFrame
+        Metrics calculated for every tested threshold.
+
+    threshold_summary : pd.DataFrame
+        Metrics for the max-F2 and target-recall threshold rules.
+
+    primary_threshold : float
+        Frozen threshold selected by the max-F2 rule.
+
+    recall_threshold : float
+        Threshold selected by the target-recall rule.
+
+    recall_target_reachable : bool
+        Whether the target recall is achievable without reviewing at least
+        half of the events.
+    """
+    if not 0 < recall_target <= 1:
+        raise ValueError("recall_target must be greater than 0 and at most 1.")
+
+    if n_threshold_quantiles < 2:
+        raise ValueError("n_threshold_quantiles must be at least 2.")
+
+    X_train = data["sequences"]["train"]
+    y_train = np.asarray(data["y_class"]["train"]).astype(int)
+    cv_folds = data["cv_folds"]
+    input_size = len(data["sequence_columns"])
+
+    if len(np.unique(y_train)) < 2:
+        raise ValueError(
+            "Threshold selection requires both negative and positive events."
+        )
+
+    n_events = len(X_train)
+
+    oof_probabilities = np.full(
+        n_events,
+        np.nan,
+        dtype=float,
+    )
+
+    fold_numbers = np.full(
+        n_events,
+        -1,
+        dtype=int,
+    )
+
+    # ---------------------------------------------------------
+    # Generate out-of-fold probabilities.
+    # ---------------------------------------------------------
+    for fold_number, (fit_idx, val_idx) in enumerate(
+        cv_folds,
+        start=1,
+    ):
+        print(f"Training CV fold {fold_number}/{len(cv_folds)}")
+
+        X_fit = [X_train[index] for index in fit_idx]
+        X_val = [X_train[index] for index in val_idx]
+
+        y_fit = y_train[fit_idx]
+        y_val = y_train[val_idx]
+
+        # Estimate the positive-class weight using only training data
+        # from this fold, avoiding validation-data leakage.
+        if class_weight is None:
+            n_positive = np.sum(y_fit == 1)
+            n_negative = np.sum(y_fit == 0)
+
+            current_class_weight = (
+                n_negative / n_positive
+                if n_positive > 0
+                else None
+            )
+        else:
+            current_class_weight = class_weight
+
+        set_seed(seed + fold_number)
+
+        model = RNNClassifier(
+            input_size=input_size,
+            hidden_layers=hidden_layers,
+            nodes_per_layer=nodes_per_layer,
+            rnn_type=rnn_type,
+            dropout=dropout,
+            device=device,
+        )
+
+        model.fit(
+            X_train=X_fit,
+            y_train=y_fit,
+            X_val=X_val,
+            y_val=y_val,
+            epochs=epochs,
+            batch_size=batch_size,
+            optimizer=optimizer,
+            learning_rate=learning_rate,
+            class_weight=current_class_weight,
+            penalty=penalty,
+            penalty_strength=penalty_strength,
+            verbose=False,
+        )
+
+        oof_probabilities[val_idx] = model.predict_proba(
+            X_val,
+            batch_size=batch_size,
+        )
+
+        fold_numbers[val_idx] = fold_number
+
+    if np.isnan(oof_probabilities).any():
+        raise RuntimeError(
+            "Some events are missing OOF predictions. "
+            "Check that cv_folds covers every training event exactly once."
+        )
+
+    print(
+        f"\nOut-of-fold PR-AUC: "
+        f"{average_precision_score(y_train, oof_probabilities):.3f} | "
+        f"ROC-AUC: "
+        f"{roc_auc_score(y_train, oof_probabilities):.3f}"
+    )
+
+    # ---------------------------------------------------------
+    # Make a threshold grid from the observed OOF probabilities.
+    # ---------------------------------------------------------
+    threshold_grid = np.unique(
+        np.concatenate(
+            [
+                [0.0],
+                np.quantile(
+                    oof_probabilities,
+                    np.linspace(0, 1, n_threshold_quantiles),
+                ),
+                [1.0],
+            ]
+        )
+    )
+
+    threshold_rows = []
+
+    for threshold in threshold_grid:
+        y_predicted = (
+            oof_probabilities >= threshold
+        ).astype(int)
+
+        true_negative, false_positive, false_negative, true_positive = (
+            confusion_matrix(
+                y_train,
+                y_predicted,
+                labels=[0, 1],
+            ).ravel()
+        )
+
+        threshold_rows.append(
+            {
+                "threshold": float(threshold),
+                "f2": fbeta_score(
+                    y_train,
+                    y_predicted,
+                    beta=2,
+                    zero_division=0,
+                ),
+                "recall": recall_score(
+                    y_train,
+                    y_predicted,
+                    zero_division=0,
+                ),
+                "precision": precision_score(
+                    y_train,
+                    y_predicted,
+                    zero_division=0,
+                ),
+                "true_negatives": int(true_negative),
+                "false_positives": int(false_positive),
+                "false_negatives": int(false_negative),
+                "true_positives": int(true_positive),
+                "n_flagged": int(y_predicted.sum()),
+                "frac_reviewed": float(y_predicted.mean()),
+            }
+        )
+
+    threshold_sweep = pd.DataFrame(threshold_rows)
+
+    # ---------------------------------------------------------
+    # Rule 1: threshold with maximum F2.
+    # ---------------------------------------------------------
+    max_f2_index = threshold_sweep["f2"].idxmax()
+
+    threshold_max_f2 = float(
+        threshold_sweep.loc[max_f2_index, "threshold"]
+    )
+
+    # ---------------------------------------------------------
+    # Rule 2: highest threshold satisfying target recall.
+    #
+    # Sorting on threshold descending makes the first row the most
+    # restrictive / cheapest rule satisfying the recall requirement.
+    # ---------------------------------------------------------
+    meets_recall_target = threshold_sweep.loc[
+        threshold_sweep["recall"] >= recall_target
+    ].sort_values(
+        "threshold",
+        ascending=False,
+    )
+
+    if len(meets_recall_target) > 0:
+        recall_row = meets_recall_target.iloc[0]
+        threshold_target_recall = float(
+            recall_row["threshold"]
+        )
+    else:
+        # Normally impossible when threshold 0.0 is tested, unless there
+        # are unusual labels or numerical issues.
+        threshold_target_recall = 0.0
+        recall_row = threshold_sweep.loc[
+            threshold_sweep["threshold"] == 0.0
+        ].iloc[0]
+
+    # If target recall requires reviewing at least half the events, it is
+    # reported as practically degenerate according to the supplied criterion.
+    recall_target_reachable = bool(
+        recall_row["frac_reviewed"] < 0.5
+    )
+
+    max_recall_below_half = threshold_sweep.loc[
+        threshold_sweep["frac_reviewed"] <= 0.5,
+        "recall",
+    ].max()
+
+    print(
+        "Highest OOF recall while reviewing at most 50 % of events: "
+        f"{max_recall_below_half:.1%}"
+    )
+
+    if not recall_target_reachable:
+        print(
+            f"{recall_target:.0%} recall is not reachable without reviewing "
+            "at least half of all events. The target-recall rule should "
+            "therefore be interpreted with caution."
+        )
+
+    # Collect the two selected rules in one table.
+    max_f2_row = threshold_sweep.loc[max_f2_index]
+
+    threshold_summary = pd.DataFrame(
+        [
+            {
+                "rule": "max F2",
+                **max_f2_row.to_dict(),
+            },
+            {
+                "rule": f"{recall_target:.0%} recall",
+                **recall_row.to_dict(),
+            },
+        ]
+    )
+
+    print("\nThreshold rules:")
+    print(threshold_summary.to_string(index=False))
+
+    print(
+        f"\nFROZEN primary threshold: {threshold_max_f2:.4f} "
+        "(max-F2 rule)"
+    )
+
+    print(
+        f"Alternative threshold:     {threshold_target_recall:.4f} "
+        f"({recall_target:.0%}-recall rule"
+        f"{'' if recall_target_reachable else '; flags many events'})"
+    )
+
+    # Store OOF predictions and decisions for later inspection.
+    event_results = pd.DataFrame(
+        {
+            "y_true": y_train,
+            "oof_probability": oof_probabilities,
+            "fold": fold_numbers,
+            "prediction_max_f2": (
+                oof_probabilities >= threshold_max_f2
+            ).astype(int),
+            "prediction_target_recall": (
+                oof_probabilities >= threshold_target_recall
+            ).astype(int),
+        }
+    )
+
+    return (
+        event_results,
+        threshold_sweep,
+        threshold_summary,
+        threshold_max_f2,
+        threshold_target_recall,
+        recall_target_reachable,
+    )
+
+
+def compare_shortest_and_longest_sequences(
+    event_results,
+):
+    """
+    Summarize ROC-AUC and BCE loss by sequence-length group, and compare
+    the shortest and longest sequence groups using Welch's t-test.
+
+    Metrics are calculated separately for every CV fold within each
+    sequence-length group.
+
+    The group-level table reports:
+    - Mean fold-level ROC-AUC
+    - Standard deviation of fold-level ROC-AUC
+    - Mean fold-level BCE loss
+    - Standard deviation of fold-level BCE loss
+
+    Welch's t-test compares the fold-level metrics of the shortest and
+    longest sequence-length groups. Unlike a paired t-test, it does not
+    assume that results from the same fold form a meaningful pair.
+
+    Parameters
+    ----------
+    event_results : pd.DataFrame
+        Output from plot_sequence_length_vs_metrics(). Must contain:
+
+        - "length_bin"
+        - "fold"
+        - "y_true"
+        - "y_probability"
+
+    Returns
+    -------
+    metric_summary : pd.DataFrame
+        Mean and standard deviation of fold-level ROC-AUC and BCE loss
+        for every sequence-length group.
+
+    fold_metrics : pd.DataFrame
+        One row per sequence-length-group and CV-fold combination.
+
+    test_results : pd.DataFrame
+        Results from Welch's t-tests comparing the shortest and longest
+        sequence-length groups for ROC-AUC and BCE loss.
+    """
+    required_columns = {
+        "length_bin",
+        "fold",
+        "y_true",
+        "y_probability",
+    }
+
+    missing_columns = required_columns - set(event_results.columns)
+
+    if missing_columns:
+        raise ValueError(
+            "event_results is missing required columns: "
+            f"{sorted(missing_columns)}"
+        )
+
+    if event_results.empty:
+        raise ValueError("event_results cannot be empty.")
+
+    # ---------------------------------------------------------
+    # Preserve the sequence-length-bin order from pd.cut().
+    # ---------------------------------------------------------
+    if isinstance(
+        event_results["length_bin"].dtype,
+        pd.CategoricalDtype,
+    ):
+        bin_order = [
+            str(length_bin)
+            for length_bin in event_results[
+                "length_bin"
+            ].cat.categories
+        ]
+    else:
+        bin_order = list(
+            event_results["length_bin"]
+            .dropna()
+            .astype(str)
+            .unique()
+        )
+
+    if len(bin_order) < 2:
+        raise ValueError(
+            "At least two sequence-length groups are required."
+        )
+
+    # Work with string labels consistently below.
+    analysis_data = event_results.copy()
+
+    analysis_data["length_bin"] = (
+        analysis_data["length_bin"]
+        .astype(str)
+    )
+
+    # ---------------------------------------------------------
+    # Calculate AUC and BCE loss within each fold and length bin.
+    # ---------------------------------------------------------
+    fold_rows = []
+
+    for length_bin, bin_group in analysis_data.groupby(
+        "length_bin",
+        observed=True,
+    ):
+        for fold_number, fold_group in bin_group.groupby(
+            "fold",
+            observed=True,
+        ):
+            y_fold = fold_group["y_true"].to_numpy()
+            p_fold = fold_group["y_probability"].to_numpy()
+
+            # Avoid log(0) in BCE calculation.
+            p_fold_clipped = np.clip(
+                p_fold,
+                1e-7,
+                1 - 1e-7,
+            )
+
+            fold_bce_loss = log_loss(
+                y_fold,
+                p_fold_clipped,
+                labels=[0, 1],
+            )
+
+            # ROC-AUC requires both classes in this fold/bin group.
+            if len(np.unique(y_fold)) < 2:
+                fold_auc = np.nan
+            else:
+                fold_auc = roc_auc_score(
+                    y_fold,
+                    p_fold,
+                )
+
+            fold_rows.append(
+                {
+                    "length_bin": length_bin,
+                    "fold": fold_number,
+                    "n_events": len(fold_group),
+                    "n_positive_cases": int(y_fold.sum()),
+                    "auc": fold_auc,
+                    "bce_loss": fold_bce_loss,
+                }
+            )
+
+    fold_metrics = pd.DataFrame(fold_rows)
+
+    # ---------------------------------------------------------
+    # Summarize mean and standard deviation across CV folds.
+    # ---------------------------------------------------------
+    metric_summary = (
+        fold_metrics
+        .groupby(
+            "length_bin",
+            as_index=False,
+        )
+        .agg(
+            n_folds_auc=(
+                "auc",
+                lambda values: values.notna().sum(),
+            ),
+            mean_auc=("auc", "mean"),
+            std_auc=("auc", "std"),
+            n_folds_loss=(
+                "bce_loss",
+                lambda values: values.notna().sum(),
+            ),
+            mean_bce_loss=("bce_loss", "mean"),
+            std_bce_loss=("bce_loss", "std"),
+            total_events=("n_events", "sum"),
+            total_positive_cases=(
+                "n_positive_cases",
+                "sum",
+            ),
+        )
+    )
+
+    # Restore the intended short-to-long ordering.
+    metric_summary["length_bin"] = pd.Categorical(
+        metric_summary["length_bin"],
+        categories=bin_order,
+        ordered=True,
+    )
+
+    metric_summary = (
+        metric_summary
+        .sort_values("length_bin")
+        .reset_index(drop=True)
+    )
+
+    shortest_bin = bin_order[0]
+    longest_bin = bin_order[-1]
+
+    shortest_fold_metrics = fold_metrics.loc[
+        fold_metrics["length_bin"] == shortest_bin
+    ].copy()
+
+    longest_fold_metrics = fold_metrics.loc[
+        fold_metrics["length_bin"] == longest_bin
+    ].copy()
+
+    # ---------------------------------------------------------
+    # Welch's t-tests:
+    #
+    # H0: mean metric for shortest group equals mean metric
+    #     for longest group.
+    #
+    # equal_var=False means that equal variance is not assumed.
+    # ---------------------------------------------------------
+    test_rows = []
+
+    for metric_name, metric_column in [
+        ("ROC-AUC", "auc"),
+        ("BCE loss", "bce_loss"),
+    ]:
+        shortest_values = (
+            shortest_fold_metrics[metric_column]
+            .dropna()
+            .to_numpy()
+        )
+
+        longest_values = (
+            longest_fold_metrics[metric_column]
+            .dropna()
+            .to_numpy()
+        )
+
+        n_shortest = len(shortest_values)
+        n_longest = len(longest_values)
+
+        shortest_mean = (
+            float(shortest_values.mean())
+            if n_shortest > 0
+            else np.nan
+        )
+
+        longest_mean = (
+            float(longest_values.mean())
+            if n_longest > 0
+            else np.nan
+        )
+
+        shortest_std = (
+            float(shortest_values.std(ddof=1))
+            if n_shortest > 1
+            else np.nan
+        )
+
+        longest_std = (
+            float(longest_values.std(ddof=1))
+            if n_longest > 1
+            else np.nan
+        )
+
+        mean_difference = (
+            shortest_mean - longest_mean
+            if n_shortest > 0 and n_longest > 0
+            else np.nan
+        )
+
+        if n_shortest < 2 or n_longest < 2:
+            t_statistic = np.nan
+            degrees_of_freedom = np.nan
+            p_value = np.nan
+
+        else:
+            test = ttest_ind(
+                shortest_values,
+                longest_values,
+                equal_var=False,
+            )
+
+            t_statistic = float(test.statistic)
+            p_value = float(test.pvalue)
+
+            # Welch-Satterthwaite approximation for degrees of freedom.
+            shortest_variance = np.var(
+                shortest_values,
+                ddof=1,
+            )
+
+            longest_variance = np.var(
+                longest_values,
+                ddof=1,
+            )
+
+            first_term = shortest_variance / n_shortest
+            second_term = longest_variance / n_longest
+
+            numerator = (first_term + second_term) ** 2
+
+            denominator = (
+                (first_term ** 2) / (n_shortest - 1)
+                + (second_term ** 2) / (n_longest - 1)
+            )
+
+            degrees_of_freedom = numerator / denominator
+
+        test_rows.append(
+            {
+                "metric": metric_name,
+                "shortest_length_group": shortest_bin,
+                "longest_length_group": longest_bin,
+                "n_shortest_folds": n_shortest,
+                "n_longest_folds": n_longest,
+                "shortest_mean": shortest_mean,
+                "shortest_std": shortest_std,
+                "longest_mean": longest_mean,
+                "longest_std": longest_std,
+                "mean_difference_shortest_minus_longest": (
+                    mean_difference
+                ),
+                "t_statistic": t_statistic,
+                "degrees_of_freedom": degrees_of_freedom,
+                "p_value": p_value,
+            }
+        )
+
+    test_results = pd.DataFrame(test_rows)
+
+    return metric_summary, fold_metrics, test_results
+
+
+def print_initialization_loss_table(summary):
+    """
+    Print validation loss and standard deviation for each initialization.
+
+    Parameters
+    ----------
+    summary : pd.DataFrame
+        Summary returned from compare_initializations_cv().
+    """
+    required_columns = {
+        "initialization",
+        "mean_val_loss",
+        "std_val_loss",
+    }
+
+    missing_columns = required_columns - set(summary.columns)
+
+    if missing_columns:
+        raise ValueError(
+            "summary mangler nødvendige kolonner: "
+            f"{sorted(missing_columns)}"
+        )
+
+    loss_table = (
+        summary[
+            [
+                "initialization",
+                "mean_val_loss",
+                "std_val_loss",
+            ]
+        ]
+        .copy()
+        .rename(
+            columns={
+                "initialization": "Initialization",
+                "mean_val_loss": "Mean validation loss",
+                "std_val_loss": "SD validation loss",
+            }
+        )
+    )
+
+    print("\nValidation loss by initialization method")
+    print("-" * 55)
+
+    print(
+        loss_table.to_string(
+            index=False,
+            float_format=lambda value: f"{value:.6f}",
+        )
+    )
+
+    return loss_table
+
+
+def print_optimizer_loss_table(summary):
+    """
+    Print validation loss and standard deviation for each optimizer.
+
+    Parameters
+    ----------
+    summary : pd.DataFrame
+        Summary returned from compare_rnn_optimizers_cv().
+    """
+    required_columns = {
+        "optimizer",
+        "learning_rate",
+        "mean_val_loss",
+        "std_val_loss",
+    }
+
+    missing_columns = required_columns - set(summary.columns)
+
+    if missing_columns:
+        raise ValueError(
+            "summary mangler nødvendige kolonner: "
+            f"{sorted(missing_columns)}"
+        )
+
+    loss_table = (
+        summary[
+            [
+                "optimizer",
+                "learning_rate",
+                "mean_val_loss",
+                "std_val_loss",
+            ]
+        ]
+        .copy()
+        .rename(
+            columns={
+                "optimizer": "Optimizer",
+                "learning_rate": "Learning rate",
+                "mean_val_loss": "Mean validation loss",
+                "std_val_loss": "SD validation loss",
+            }
+        )
+    )
+
+    print("\nValidation loss by optimizer")
+    print("-" * 55)
+
+    print(
+        loss_table.to_string(
+            index=False,
+            float_format=lambda value: f"{value:.6f}",
+        )
+    )
+
+    return loss_table
+
+
+def print_rnn_dataset_sizes(data):
+    """
+    Print dataset sizes and the RNN feature structure.
+
+    Includes:
+    - Number of event sequences and CDM rows in train and test.
+    - Number of RNN input features per CDM.
+    - Breakdown of RNN features into pass-through variables, PCA components,
+      and one-hot encoded categorical variables.
+    - Categories used for each one-hot encoded variable.
+
+    Parameters
+    ----------
+    data : dict
+        Output from build_shared_datasets().
+
+    Returns
+    -------
+    summary : pd.DataFrame
+        Dataset-size summary for train and test.
+
+    category_summary : pd.DataFrame
+        One row per original categorical variable, with its possible values
+        and number of one-hot columns.
+    """
+    required_keys = {
+        "sequences",
+        "y_class",
+        "sequence_columns",
+        "passthrough_columns",
+        "n_components",
+        "transformer",
+    }
+
+    missing_keys = required_keys - set(data.keys())
+
+    if missing_keys:
+        raise ValueError(
+            "data mangler nødvendige nøkler: "
+            f"{sorted(missing_keys)}"
+        )
+
+    sequence_columns = data["sequence_columns"]
+    passthrough_columns = data["passthrough_columns"]
+    n_pca_components = data["n_components"]
+
+    # PCA-kolonnene heter pc_1, pc_2, ..., pc_k.
+    pca_columns = [
+        column
+        for column in sequence_columns
+        if column.startswith("pc_")
+    ]
+
+    # Hent den ferdigtrente OneHotEncoder-en fra ColumnTransformer-pipelinen.
+    transformer = data["transformer"]
+
+    try:
+        onehot_encoder = (
+            transformer
+            .named_transformers_["cat"]
+            .named_steps["encode"]
+        )
+    except KeyError as error:
+        raise ValueError(
+            "Fant ikke den kategoriske OneHotEncoder-en i "
+            "data['transformer']."
+        ) from error
+
+    # `feature_names_in_` inneholder f.eks. ["mission_id", "c_object_type"].
+    # Finn kolonnene som ble sendt til den kategoriske pipelinen i
+    # ColumnTransformer. Dette fungerer også når OneHotEncoder ikke har
+    # feature_names_in_.
+    categorical_columns = None
+
+    for transformer_name, _, columns in transformer.transformers_:
+        if transformer_name == "cat":
+            categorical_columns = list(columns)
+            break
+
+    if categorical_columns is None:
+        raise ValueError(
+            "Fant ikke kolonnelisten for den kategoriske "
+            "transformer-pipelinen."
+        )
+
+
+    # `categories_` inneholder mulige kategorier for hver av kolonnene over,
+    # i samme rekkefølge.
+    category_rows = []
+
+    for categorical_column, categories in zip(
+        categorical_columns,
+        onehot_encoder.categories_,
+    ):
+        categories = list(categories)
+
+        category_rows.append(
+            {
+                "categorical_variable": categorical_column,
+                "n_categories": len(categories),
+                "categories": categories,
+            }
+        )
+
+    category_summary = pd.DataFrame(category_rows)
+
+    n_onehot_features = int(
+        sum(category_summary["n_categories"])
+    )
+
+    # Sjekk at oppdelingen stemmer med antall faktiske feature-kolonner.
+    n_features = len(sequence_columns)
+
+    expected_n_features = (
+        len(passthrough_columns)
+        + len(pca_columns)
+        + n_onehot_features
+    )
+
+    if n_features != expected_n_features:
+        raise RuntimeError(
+            "Feature-antallet stemmer ikke med oppdelingen i "
+            "pass-through, PCA og one-hot encoding. "
+            f"Totalt i sequence_columns: {n_features}. "
+            f"Forventet: {expected_n_features}."
+        )
+
+    # ---------------------------------------------------------
+    # Antall events og CDM-rader i hvert split.
+    # ---------------------------------------------------------
+    rows = []
+
+    for split in ["train", "test"]:
+        if split not in data["sequences"]:
+            raise ValueError(
+                f"Fant ikke split='{split}' i data['sequences']."
+            )
+
+        sequences = data["sequences"][split]
+        y = np.asarray(data["y_class"][split])
+
+        n_sequences = len(sequences)
+
+        sequence_lengths = np.asarray(
+            [len(sequence) for sequence in sequences],
+            dtype=int,
+        )
+
+        n_cdms = int(sequence_lengths.sum())
+
+        rows.append(
+            {
+                "split": split,
+                "n_sequences_events": n_sequences,
+                "n_cdm_time_steps": n_cdms,
+                "n_input_features_per_cdm": n_features,
+                "n_total_feature_values": (
+                    n_cdms * n_features
+                ),
+                "mean_cdms_per_sequence": (
+                    sequence_lengths.mean()
+                ),
+                "median_cdms_per_sequence": (
+                    np.median(sequence_lengths)
+                ),
+                "min_cdms_per_sequence": (
+                    sequence_lengths.min()
+                ),
+                "max_cdms_per_sequence": (
+                    sequence_lengths.max()
+                ),
+                "n_positive_events": int((y == 1).sum()),
+                "n_negative_events": int((y == 0).sum()),
+                "positive_event_rate_percent": (
+                    100 * (y == 1).mean()
+                ),
+            }
+        )
+
+    summary = pd.DataFrame(rows)
+
+    # ---------------------------------------------------------
+    # Print dataset sizes.
+    # ---------------------------------------------------------
+    print("\nRNN dataset sizes")
+    print("=" * 100)
+
+    print(
+        summary.to_string(
+            index=False,
+            formatters={
+                "mean_cdms_per_sequence": (
+                    lambda value: f"{value:.2f}"
+                ),
+                "median_cdms_per_sequence": (
+                    lambda value: f"{value:.2f}"
+                ),
+                "positive_event_rate_percent": (
+                    lambda value: f"{value:.2f}%"
+                ),
+            },
+        )
+    )
+
+    # ---------------------------------------------------------
+    # Print feature breakdown.
+    # ---------------------------------------------------------
+    print("\nRNN feature structure per CDM")
+    print("=" * 100)
+
+    feature_breakdown = pd.DataFrame(
+        [
+            {
+                "feature_type": "Pass-through features",
+                "n_features": len(passthrough_columns),
+                "description": (
+                    "Original variables retained outside PCA"
+                ),
+            },
+            {
+                "feature_type": "PCA components",
+                "n_features": len(pca_columns),
+                "description": (
+                    "PCA-reduced numerical CDM features"
+                ),
+            },
+            {
+                "feature_type": "One-hot features",
+                "n_features": n_onehot_features,
+                "description": (
+                    "Binary columns derived from categorical variables"
+                ),
+            },
+            {
+                "feature_type": "Total",
+                "n_features": n_features,
+                "description": (
+                    "Total input features supplied to the RNN per CDM"
+                ),
+            },
+        ]
+    )
+
+    print(feature_breakdown.to_string(index=False))
+
+    # ---------------------------------------------------------
+    # Print pass-through feature names.
+    # ---------------------------------------------------------
+    print("\nPass-through features")
+    print("-" * 100)
+
+    for index, column in enumerate(
+        passthrough_columns,
+        start=1,
+    ):
+        print(f"{index:>2}. {column}")
+
+    # ---------------------------------------------------------
+    # Print categorical variables and their possible values.
+    # ---------------------------------------------------------
+    print("\nOne-hot encoded categorical variables")
+    print("=" * 100)
+
+    for _, row in category_summary.iterrows():
+        variable = row["categorical_variable"]
+        n_categories = row["n_categories"]
+        categories = row["categories"]
+
+        print(f"\nVariable: {variable}")
+        print(f"Number of possible categories: {n_categories}")
+
+        for number, category in enumerate(categories, start=1):
+            print(f"  {number:>2}. {category}")
+
+    # ---------------------------------------------------------
+    # Print exact generated one-hot feature column names.
+    # ---------------------------------------------------------
+    onehot_feature_names = list(
+        onehot_encoder.get_feature_names_out(
+            categorical_columns
+        )
+    )
+
+    print("\nGenerated one-hot feature columns")
+    print("=" * 100)
+
+    for number, feature_name in enumerate(
+        onehot_feature_names,
+        start=1,
+    ):
+        print(f"{number:>2}. {feature_name}")
+
+    print("\nDefinitions")
+    print(
+        "- A sequence/event is one conjunction event and is one input "
+        "example for the RNN."
+    )
+    print(
+        "- A CDM time step is one input row inside an event sequence."
+    )
+    print(
+        "- Each CDM time step is represented by "
+        f"{n_features} input features."
+    )
+    print(
+        "- Target CDMs used only to determine final risk are not counted "
+        "as RNN input time steps."
+    )
+
+    return summary, category_summary
