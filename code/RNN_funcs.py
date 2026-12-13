@@ -2899,20 +2899,17 @@ def choose_rnn_decision_threshold(
     class_weight=None,
     penalty="l2",
     penalty_strength=1e-5,
-    recall_target=0.95,
     n_threshold_quantiles=801,
     device=None,
     seed=3155,
 ):
     """
-    Select decision thresholds from out-of-fold predictions for RNNClassifier.
+    Select the decision threshold from out-of-fold predictions for RNNClassifier.
 
-    The threshold is selected using only training/development data and must be
-    frozen before evaluating the final model on the test set.
-
-    Two rules are evaluated:
-    1. Maximum F2 score.
-    2. Highest threshold with recall >= recall_target.
+    The threshold is the one that maximises the F2 score on the pooled
+    out-of-fold predictions of the training set. It is selected using only
+    training data and must be frozen before evaluating the final model on the
+    test set.
 
     Parameters
     ----------
@@ -2939,9 +2936,6 @@ def choose_rnn_decision_threshold(
     penalty_strength : float
         Regularization strength.
 
-    recall_target : float, default=0.95
-        Required recall for the safety-first threshold.
-
     n_threshold_quantiles : int, default=801
         Number of quantiles used to construct the threshold grid.
 
@@ -2960,22 +2954,9 @@ def choose_rnn_decision_threshold(
     threshold_sweep : pd.DataFrame
         Metrics calculated for every tested threshold.
 
-    threshold_summary : pd.DataFrame
-        Metrics for the max-F2 and target-recall threshold rules.
-
     primary_threshold : float
-        Frozen threshold selected by the max-F2 rule.
-
-    recall_threshold : float
-        Threshold selected by the target-recall rule.
-
-    recall_target_reachable : bool
-        Whether the target recall is achievable without reviewing at least
-        half of the events.
+        Frozen threshold that maximises the out-of-fold F2 score.
     """
-    if not 0 < recall_target <= 1:
-        raise ValueError("recall_target must be greater than 0 and at most 1.")
-
     if n_threshold_quantiles < 2:
         raise ValueError("n_threshold_quantiles must be at least 2.")
 
@@ -3140,91 +3121,17 @@ def choose_rnn_decision_threshold(
     threshold_sweep = pd.DataFrame(threshold_rows)
 
     # ---------------------------------------------------------
-    # Rule 1: threshold with maximum F2.
+    # Threshold with maximum out-of-fold F2.
     # ---------------------------------------------------------
     max_f2_index = threshold_sweep["f2"].idxmax()
-
-    threshold_max_f2 = float(
-        threshold_sweep.loc[max_f2_index, "threshold"]
-    )
-
-    # ---------------------------------------------------------
-    # Rule 2: highest threshold satisfying target recall.
-    #
-    # Sorting on threshold descending makes the first row the most
-    # restrictive / cheapest rule satisfying the recall requirement.
-    # ---------------------------------------------------------
-    meets_recall_target = threshold_sweep.loc[
-        threshold_sweep["recall"] >= recall_target
-    ].sort_values(
-        "threshold",
-        ascending=False,
-    )
-
-    if len(meets_recall_target) > 0:
-        recall_row = meets_recall_target.iloc[0]
-        threshold_target_recall = float(
-            recall_row["threshold"]
-        )
-    else:
-        # Normally impossible when threshold 0.0 is tested, unless there
-        # are unusual labels or numerical issues.
-        threshold_target_recall = 0.0
-        recall_row = threshold_sweep.loc[
-            threshold_sweep["threshold"] == 0.0
-        ].iloc[0]
-
-    # If target recall requires reviewing at least half the events, it is
-    # reported as practically degenerate according to the supplied criterion.
-    recall_target_reachable = bool(
-        recall_row["frac_reviewed"] < 0.5
-    )
-
-    max_recall_below_half = threshold_sweep.loc[
-        threshold_sweep["frac_reviewed"] <= 0.5,
-        "recall",
-    ].max()
-
-    print(
-        "Highest OOF recall while reviewing at most 50 % of events: "
-        f"{max_recall_below_half:.1%}"
-    )
-
-    if not recall_target_reachable:
-        print(
-            f"{recall_target:.0%} recall is not reachable without reviewing "
-            "at least half of all events. The target-recall rule should "
-            "therefore be interpreted with caution."
-        )
-
-    # Collect the two selected rules in one table.
     max_f2_row = threshold_sweep.loc[max_f2_index]
-
-    threshold_summary = pd.DataFrame(
-        [
-            {
-                "rule": "max F2",
-                **max_f2_row.to_dict(),
-            },
-            {
-                "rule": f"{recall_target:.0%} recall",
-                **recall_row.to_dict(),
-            },
-        ]
-    )
-
-    print("\nThreshold rules:")
-    print(threshold_summary.to_string(index=False))
+    threshold_max_f2 = float(max_f2_row["threshold"])
 
     print(
-        f"\nFROZEN primary threshold: {threshold_max_f2:.4f} "
-        "(max-F2 rule)"
-    )
-
-    print(
-        f"Alternative threshold:     {threshold_target_recall:.4f} "
-        f"({recall_target:.0%}-recall rule"
-        f"{'' if recall_target_reachable else '; flags many events'})"
+        f"\nFROZEN threshold: {threshold_max_f2:.4f} "
+        f"(out-of-fold F2 = {max_f2_row['f2']:.3f}, "
+        f"recall = {max_f2_row['recall']:.2f}, "
+        f"precision = {max_f2_row['precision']:.2f})"
     )
 
     # Store OOF predictions and decisions for later inspection.
@@ -3236,20 +3143,10 @@ def choose_rnn_decision_threshold(
             "prediction_max_f2": (
                 oof_probabilities >= threshold_max_f2
             ).astype(int),
-            "prediction_target_recall": (
-                oof_probabilities >= threshold_target_recall
-            ).astype(int),
         }
     )
 
-    return (
-        event_results,
-        threshold_sweep,
-        threshold_summary,
-        threshold_max_f2,
-        threshold_target_recall,
-        recall_target_reachable,
-    )
+    return event_results, threshold_sweep, threshold_max_f2
 
 
 def compare_shortest_and_longest_sequences(
