@@ -61,7 +61,7 @@ from sklearn.base import clone
 # Configuration
 # ---------------------------------------------------------------------------
 
-#: Default location of the (zipped) training CSV, relative to ``code/``.
+#: Default location of the (zipped) training CSV, relative to ``Code/``.
 DEFAULT_TRAIN_PATH = Path(__file__).resolve().parent.parent / "data" / "train_data.zip"
 
 #: CDMs this far (days) before TCA or earlier may be used as features.

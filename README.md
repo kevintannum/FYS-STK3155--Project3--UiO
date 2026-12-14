@@ -15,7 +15,7 @@ uv run jupyter lab            # or open the notebooks in VS Code with the .venv 
 ```
 
 Linux/Windows get the CPU-only PyTorch build (the models train in minutes on
-CPU; no GPU needed). Run all notebooks from inside `code/` — they read
+CPU; no GPU needed). Run all notebooks from inside `Code/` — they read
 `../data/train_data.zip` and write to `../results/`.
 
 To re-execute a notebook headlessly:
@@ -29,7 +29,7 @@ uv run jupyter nbconvert --to notebook --execute --inplace FFNN_classification.i
 
 ```
 data/      train_data.zip (labelled CDMs), test_data.csv (competition set, NO labels — never used for selection)
-code/
+Code/
   read_data.py            event filtering, two importers (binary / continuous target),
                           latest-CDM vs aggregated features, leakage-safe preprocessing,
                           event-level splitting, corrected ESA MSE/F2 score
@@ -44,7 +44,7 @@ results/
 bin/
   FFNN_regression.ipynb, results/regression/   the regression study, archived after the
                                                group chose classification (still runnable
-                                               from code/ if copied back)
+                                               from Code/ if copied back)
 ```
 
 ## Shared data pipeline (all three models)
