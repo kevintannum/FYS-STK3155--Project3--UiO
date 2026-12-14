@@ -1,0 +1,17 @@
+# Python 3.11 (see .python-version). Versions match uv.lock.
+# Install with: pip install -r requirements.txt
+# CPU-only PyTorch (Windows/Linux), as in pyproject.toml:
+--extra-index-url https://download.pytorch.org/whl/cpu
+
+numpy==2.4.6
+pandas==2.3.3
+scipy==1.17.1
+scikit-learn==1.9.1
+torch==2.15.0
+xgboost==3.2.0
+matplotlib==3.11.2
+seaborn==0.13.2
+tqdm==4.70.1
+ipykernel==7.4.0
+jupyterlab==4.6.6
+nbformat==5.11.1
