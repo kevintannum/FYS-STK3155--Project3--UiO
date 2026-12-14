@@ -3474,7 +3474,8 @@ def compare_shortest_and_longest_sequences(
 def print_initialization_loss_table(
     summary,
     results,
-    p_adjust="holm",
+    p_adjust="bonferroni",
+    alpha=0.05,
 ):
     """
     Print validation loss per initialization method and perform pairwise
@@ -3488,8 +3489,11 @@ def print_initialization_loss_table(
         Summary returned from compare_initializations_cv().
     results : pd.DataFrame
         Fold-specific results returned from compare_initializations_cv().
-    p_adjust : {"none", "bonferroni", "holm"}, default="holm"
+    p_adjust : {"none", "bonferroni", "holm"}, default="bonferroni"
         Multiple-testing correction for the pairwise tests.
+    alpha : float, default=0.05
+        Familywise significance level. With Bonferroni the per-test
+        threshold is alpha / number of tests.
 
     Returns
     -------
@@ -3660,8 +3664,9 @@ def print_initialization_loss_table(
 
         ttest_table["Adjusted p value"] = adjusted_p_values
 
-    ttest_table["Significant at 0.05"] = (
-        ttest_table["Adjusted p value"] < 0.05
+    ttest_table["Bonferroni threshold"] = alpha / number_of_tests
+    ttest_table[f"Significant at {alpha}"] = (
+        ttest_table["Adjusted p value"] < alpha
     )
 
     print("\nPairwise paired t-tests for validation loss")
@@ -3684,7 +3689,12 @@ def print_initialization_loss_table(
 
 
 
-def print_optimizer_loss_table(summary, results, p_adjust="holm"):
+def print_optimizer_loss_table(
+    summary,
+    results,
+    p_adjust="bonferroni",
+    alpha=0.05,
+):
     """
     Printer validation loss per optimizer og utfører parvise, parede
     t-tester mellom optimizerne basert på validation loss per CV-fold.
@@ -3696,8 +3706,11 @@ def print_optimizer_loss_table(summary, results, p_adjust="holm"):
     results : pd.DataFrame
         Fold-spesifikke resultater returnert fra
         compare_rnn_optimizers_cv().
-    p_adjust : {"none", "bonferroni", "holm"}, default="holm"
+    p_adjust : {"none", "bonferroni", "holm"}, default="bonferroni"
         Korreksjon for multiple testing av de parvise t-testene.
+    alpha : float, default=0.05
+        Familywise signifikansnivå. Med Bonferroni er terskelen
+        alpha / antall tester.
 
     Returns
     -------
@@ -3860,8 +3873,9 @@ def print_optimizer_loss_table(summary, results, p_adjust="holm"):
 
         ttest_table["Adjusted p value"] = adjusted_p_values
 
-    ttest_table["Significant at 0.05"] = (
-        ttest_table["Adjusted p value"] < 0.05
+    ttest_table["Bonferroni threshold"] = alpha / number_of_tests
+    ttest_table[f"Significant at {alpha}"] = (
+        ttest_table["Adjusted p value"] < alpha
     )
 
     print("\nPairwise paired t-tests for validation loss")
