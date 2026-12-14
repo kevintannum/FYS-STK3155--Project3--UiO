@@ -1354,25 +1354,27 @@ def plot_rnn_architecture_heatmaps(
     fig, axes = plt.subplots(
         1,
         2,
-        figsize=(14, 5),
+        figsize=(16, 6.5),
     )
 
     sns.heatmap(
         loss_heatmap,
         annot=True,
+        annot_kws={"fontsize": 15},
         fmt=".3f",
         cmap="YlOrRd",
         linewidths=0.5,
         cbar_kws={"label": "Average validation loss"},
         ax=axes[0],
     )
-    axes[0].set_title("CV validation loss")
-    axes[0].set_xlabel("Nodes per hidden layer")
-    axes[0].set_ylabel("Number of hidden layers")
+    axes[0].set_title("CV validation loss", fontsize=20)
+    axes[0].set_xlabel("Nodes per hidden layer", fontsize=17)
+    axes[0].set_ylabel("Number of hidden layers", fontsize=17)
 
     sns.heatmap(
         auc_heatmap,
         annot=True,
+        annot_kws={"fontsize": 15},
         fmt=".3f",
         cmap="YlGnBu",
         vmin=0.5,
@@ -1381,9 +1383,17 @@ def plot_rnn_architecture_heatmaps(
         cbar_kws={"label": "Average validation ROC-AUC"},
         ax=axes[1],
     )
-    axes[1].set_title("CV ROC-AUC")
-    axes[1].set_xlabel("Nodes per hidden layer")
-    axes[1].set_ylabel("Antall hidden layers")
+    axes[1].set_title("CV ROC-AUC", fontsize=20)
+    axes[1].set_xlabel("Nodes per hidden layer", fontsize=17)
+    axes[1].set_ylabel("Number of hidden layers", fontsize=17)
+
+    for ax_ in axes:
+        ax_.tick_params(axis="both", labelsize=15)
+        plt.setp(ax_.get_yticklabels(), rotation=0)
+        ax_.yaxis.labelpad = 12
+        cbar = ax_.collections[0].colorbar
+        cbar.ax.tick_params(labelsize=14)
+        cbar.set_label(cbar.ax.get_ylabel(), fontsize=16, labelpad=14)
 
     plt.tight_layout()
     plt.show()
@@ -1607,7 +1617,7 @@ def compare_rnn_optimizers_cv(
     fig, axes = plt.subplots(
         nrows=1,
         ncols=2,
-        figsize=(13, 5),
+        figsize=(15, 6),
     )
 
     # -------------------------------------------------
@@ -1628,12 +1638,13 @@ def compare_rnn_optimizers_cv(
         },
     )
 
-    axes[0].set_title("Cross-validated validation loss")
-    axes[0].set_xlabel("Optimizer")
-    axes[0].set_ylabel("Average validation loss")
+    axes[0].set_title("Cross-validated validation loss", fontsize=20)
+    axes[0].set_xlabel("Optimizer", fontsize=17)
+    axes[0].set_ylabel("Average validation loss", fontsize=17)
     axes[0].set_xticks(x_positions)
-    axes[0].set_xticklabels(summary["optimizer"])
+    axes[0].set_xticklabels(summary["optimizer"], fontsize=16)
     axes[0].grid(axis="y", alpha=0.3)
+    axes[0].tick_params(axis="y", labelsize=15)
 
     # -------------------------------------------------
     # Kryss-validert ROC-AUC
@@ -1653,13 +1664,14 @@ def compare_rnn_optimizers_cv(
         },
     )
 
-    axes[1].set_title("Cross-validated ROC-AUC")
-    axes[1].set_xlabel("Optimizer")
-    axes[1].set_ylabel("Average ROC-AUC")
+    axes[1].set_title("Cross-validated ROC-AUC", fontsize=20)
+    axes[1].set_xlabel("Optimizer", fontsize=17)
+    axes[1].set_ylabel("Average ROC-AUC", fontsize=17)
     axes[1].set_xticks(x_positions)
-    axes[1].set_xticklabels(summary["optimizer"])
+    axes[1].set_xticklabels(summary["optimizer"], fontsize=16)
     axes[1].set_ylim(0.0, 1.0)
     axes[1].grid(axis="y", alpha=0.3)
+    axes[1].tick_params(axis="y", labelsize=15)
 
     plt.tight_layout()
     plt.show()
@@ -1867,12 +1879,13 @@ def plot_learning_rate_l2_heatmaps(
     fig, axes = plt.subplots(
         nrows=1,
         ncols=2,
-        figsize=(14, 5),
+        figsize=(16, 6.5),
     )
 
     sns.heatmap(
         loss_heatmap,
         annot=True,
+        annot_kws={"fontsize": 15},
         fmt=".3f",
         cmap="YlOrRd",
         linewidths=0.5,
@@ -1882,13 +1895,14 @@ def plot_learning_rate_l2_heatmaps(
         ax=axes[0],
     )
 
-    axes[0].set_title("CV validation loss")
-    axes[0].set_xlabel("Learning rate")
-    axes[0].set_ylabel("L2 penalty strength")
+    axes[0].set_title("CV validation loss", fontsize=20)
+    axes[0].set_xlabel("Learning rate", fontsize=17)
+    axes[0].set_ylabel("L2 penalty strength", fontsize=17)
 
     sns.heatmap(
         auc_heatmap,
         annot=True,
+        annot_kws={"fontsize": 15},
         fmt=".3f",
         cmap="YlGnBu",
         vmin=0.5,
@@ -1900,9 +1914,17 @@ def plot_learning_rate_l2_heatmaps(
         ax=axes[1],
     )
 
-    axes[1].set_title("CV ROC-AUC")
-    axes[1].set_xlabel("Learning rate")
-    axes[1].set_ylabel("L2 penalty strength")
+    axes[1].set_title("CV ROC-AUC", fontsize=20)
+    axes[1].set_xlabel("Learning rate", fontsize=17)
+    axes[1].set_ylabel("L2 penalty strength", fontsize=17)
+
+    for ax_ in axes:
+        ax_.tick_params(axis="both", labelsize=15)
+        plt.setp(ax_.get_yticklabels(), rotation=0)
+        ax_.yaxis.labelpad = 12
+        cbar = ax_.collections[0].colorbar
+        cbar.ax.tick_params(labelsize=14)
+        cbar.set_label(cbar.ax.get_ylabel(), fontsize=16, labelpad=14)
 
     plt.tight_layout()
     plt.show()
@@ -2663,7 +2685,7 @@ def compare_initializations_cv(
     fig, axes = plt.subplots(
         nrows=1,
         ncols=2,
-        figsize=(14, 5),
+        figsize=(15, 6),
     )
 
     # Cross-validated validation loss.
@@ -2682,12 +2704,13 @@ def compare_initializations_cv(
         },
     )
 
-    axes[0].set_title("Cross-validated validation loss")
-    axes[0].set_xlabel("Initialization method")
-    axes[0].set_ylabel("Mean validation loss")
+    axes[0].set_title("Cross-validated validation loss", fontsize=20)
+    axes[0].set_xlabel("Initialization method", fontsize=17)
+    axes[0].set_ylabel("Mean validation loss", fontsize=17)
     axes[0].set_xticks(x_positions)
-    axes[0].set_xticklabels(summary["initialization"])
+    axes[0].set_xticklabels(summary["initialization"], fontsize=16)
     axes[0].grid(axis="y", alpha=0.3)
+    axes[0].tick_params(axis="y", labelsize=15)
 
     # Cross-validated ROC-AUC.
     axes[1].bar(
@@ -2705,13 +2728,14 @@ def compare_initializations_cv(
         },
     )
 
-    axes[1].set_title("Cross-validated ROC-AUC")
-    axes[1].set_xlabel("Initialization method")
-    axes[1].set_ylabel("Mean ROC-AUC")
+    axes[1].set_title("Cross-validated ROC-AUC", fontsize=20)
+    axes[1].set_xlabel("Initialization method", fontsize=17)
+    axes[1].set_ylabel("Mean ROC-AUC", fontsize=17)
     axes[1].set_xticks(x_positions)
-    axes[1].set_xticklabels(summary["initialization"])
+    axes[1].set_xticklabels(summary["initialization"], fontsize=16)
     axes[1].set_ylim(0.0, 1.0)
     axes[1].grid(axis="y", alpha=0.3)
+    axes[1].tick_params(axis="y", labelsize=15)
 
     plt.tight_layout()
     plt.show()
