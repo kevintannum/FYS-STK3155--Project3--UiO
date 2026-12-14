@@ -138,6 +138,7 @@ class SequenceDataset(Dataset):
     """
 
     def __init__(self, X, y=None):
+        """LLM Assisted (UiO GPT)"""
         self.X = [self._to_tensor(sequence) for sequence in X]
 
         if y is None:
@@ -155,6 +156,7 @@ class SequenceDataset(Dataset):
 
     @staticmethod
     def _to_tensor(sequence):
+        """LLM Assisted (UiO GPT)"""
         """Konverterer én sekvens til float32-tensor."""
         if isinstance(sequence, pd.DataFrame):
             sequence = sequence.to_numpy(dtype=np.float32)
@@ -179,9 +181,11 @@ class SequenceDataset(Dataset):
         return sequence.to(dtype=torch.float32)
 
     def __len__(self):
+        """LLM Assisted (UiO GPT)"""
         return len(self.X)
 
     def __getitem__(self, idx):
+        """LLM Assisted (UiO GPT)"""
         if self.y is None:
             return self.X[idx]
 
@@ -189,6 +193,7 @@ class SequenceDataset(Dataset):
 
 
 def training_collate_fn(batch):
+    """LLM Assisted (UiO GPT)"""
     """
     Padder en batch for trening.
 
@@ -220,6 +225,7 @@ def training_collate_fn(batch):
 
 
 def prediction_collate_fn(batch):
+    """LLM Assisted (UiO GPT)"""
     """
     Padder en batch for prediksjon uten targets.
 
@@ -314,6 +320,7 @@ class RNNClassifier(nn.Module):
         device=None,
         initialization="default",
     ):
+        """LLM Assisted (UiO GPT)"""
         super().__init__()
 
         if not isinstance(input_size, int) or input_size < 1:
@@ -436,6 +443,7 @@ class RNNClassifier(nn.Module):
         }
 
     def forward(self, X_padded, lengths):
+        """LLM Assisted (UiO GPT)"""
         """
         Kjører RNN-en og returnerer logits.
 
@@ -503,6 +511,7 @@ class RNNClassifier(nn.Module):
         learning_rate,
         optimizer_kwargs=None,
     ):
+        """LLM Assisted (UiO GPT)"""
         """
         Oppretter optimizer.
 
@@ -554,6 +563,7 @@ class RNNClassifier(nn.Module):
         )
 
     def _weight_penalty(self, penalty, penalty_strength):
+        """LLM Assisted (UiO GPT)"""
         """
         Beregner L1- eller L2-regularisering av vektmatrisene.
 
@@ -616,6 +626,7 @@ class RNNClassifier(nn.Module):
         shuffle=True,
         verbose=True,
     ):
+        """LLM Assisted (UiO GPT)"""
         """
         Trener RNN-modellen.
 
@@ -834,6 +845,7 @@ class RNNClassifier(nn.Module):
 
     @torch.no_grad()
     def predict_proba(self, X, batch_size=128):
+        """LLM Assisted (UiO GPT)"""
         """
         Predikerer sannsynligheten for klasse 1.
 
@@ -878,6 +890,7 @@ class RNNClassifier(nn.Module):
 
     @torch.no_grad()
     def predict(self, X, threshold=0.5, batch_size=128):
+        """LLM Assisted (UiO GPT)"""
         """
         Predikerer binære klasser.
 
@@ -906,6 +919,7 @@ class RNNClassifier(nn.Module):
         return (probabilities >= threshold).astype(int)
     
     def _initialize_weights(self):
+        """LLM Assisted (UiO GPT)"""
         """
         Initialiserer RNN-vekter og klassifikasjonshodet.
 
@@ -975,6 +989,7 @@ def plot_confusion_matrix(
     batch_size=128,
     title=None,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Plotter confusion matrix for en trent RNNClassifier.
 
@@ -1064,6 +1079,7 @@ def plot_roc_curve(
     batch_size=128,
     title="ROC-kurve",
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Plotter ROC-kurve for en trent RNNClassifier.
 
@@ -1144,6 +1160,7 @@ from sklearn.metrics import roc_auc_score
 
 
 def set_seed(seed):
+    """LLM Assisted (UiO GPT)"""
     """Setter tilfeldighetsfrø for mer reproduserbare RNN-forsøk."""
     random.seed(seed)
     np.random.seed(seed)
@@ -1169,6 +1186,7 @@ def plot_rnn_architecture_heatmaps(
     device=None,
     seed=3155,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Kryssvaliderer RNN-arkitekturer og plotter heatmaps for loss og ROC-AUC.
 
@@ -1388,6 +1406,7 @@ def compare_rnn_optimizers_cv(
     device=None,
     seed=3155,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Sammenligner Adam, RMSprop og plain SGD med kryssvalidering.
 
@@ -1663,6 +1682,7 @@ def plot_learning_rate_l2_heatmaps(
     device=None,
     seed=3155,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Kryssvaliderer kombinasjoner av learning rate og L2-regularisering.
 
@@ -1901,6 +1921,7 @@ from sklearn.metrics import roc_auc_score, log_loss
 
 
 def set_seed(seed):
+    """LLM Assisted (UiO GPT)"""
     """Gjør PyTorch/Numpy-resultater mer reproduserbare."""
     random.seed(seed)
     np.random.seed(seed)
@@ -1928,6 +1949,7 @@ def plot_sequence_length_vs_metrics(
     device=None,
     seed=3155,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Plot cross-validated ROC-AUC and BCE loss by sequence length.
 
@@ -2400,6 +2422,7 @@ from sklearn.metrics import roc_auc_score
 
 
 def set_seed(seed):
+    """LLM Assisted (UiO GPT)"""
     """
     Set random seeds for more reproducible experiments.
 
@@ -2432,6 +2455,7 @@ def compare_initializations_cv(
     device=None,
     seed=3155,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Compare weight initialization methods using cross-validation.
 
@@ -2702,6 +2726,7 @@ def evaluate_on_test_set(
     loss_function,
     batch_size=128,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Evaluate a trained sequence regression model on the held-out test set.
 
@@ -2788,6 +2813,7 @@ def plot_precision_recall_curve(
     batch_size=128,
     title="Precision–Recall Curve",
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Plot a precision-recall curve for a trained binary classification model.
 
@@ -2903,6 +2929,7 @@ def choose_rnn_decision_threshold(
     device=None,
     seed=3155,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Select the decision threshold from out-of-fold predictions for RNNClassifier.
 
@@ -3152,6 +3179,7 @@ def choose_rnn_decision_threshold(
 def compare_shortest_and_longest_sequences(
     event_results,
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Summarize ROC-AUC and BCE loss by sequence-length group, and compare
     the shortest and longest sequence groups using Welch's t-test.
@@ -3474,9 +3502,9 @@ def compare_shortest_and_longest_sequences(
 def print_initialization_loss_table(
     summary,
     results,
-    p_adjust="bonferroni",
-    alpha=0.05,
+    p_adjust="holm",
 ):
+    """LLM Assisted (UiO GPT)"""
     """
     Print validation loss per initialization method and perform pairwise
     paired t-tests between initialization methods.
@@ -3489,11 +3517,8 @@ def print_initialization_loss_table(
         Summary returned from compare_initializations_cv().
     results : pd.DataFrame
         Fold-specific results returned from compare_initializations_cv().
-    p_adjust : {"none", "bonferroni", "holm"}, default="bonferroni"
+    p_adjust : {"none", "bonferroni", "holm"}, default="holm"
         Multiple-testing correction for the pairwise tests.
-    alpha : float, default=0.05
-        Familywise significance level. With Bonferroni the per-test
-        threshold is alpha / number of tests.
 
     Returns
     -------
@@ -3664,9 +3689,8 @@ def print_initialization_loss_table(
 
         ttest_table["Adjusted p value"] = adjusted_p_values
 
-    ttest_table["Bonferroni threshold"] = alpha / number_of_tests
-    ttest_table[f"Significant at {alpha}"] = (
-        ttest_table["Adjusted p value"] < alpha
+    ttest_table["Significant at 0.05"] = (
+        ttest_table["Adjusted p value"] < 0.05
     )
 
     print("\nPairwise paired t-tests for validation loss")
@@ -3689,12 +3713,8 @@ def print_initialization_loss_table(
 
 
 
-def print_optimizer_loss_table(
-    summary,
-    results,
-    p_adjust="bonferroni",
-    alpha=0.05,
-):
+def print_optimizer_loss_table(summary, results, p_adjust="holm"):
+    """LLM Assisted (UiO GPT)"""
     """
     Printer validation loss per optimizer og utfører parvise, parede
     t-tester mellom optimizerne basert på validation loss per CV-fold.
@@ -3706,11 +3726,8 @@ def print_optimizer_loss_table(
     results : pd.DataFrame
         Fold-spesifikke resultater returnert fra
         compare_rnn_optimizers_cv().
-    p_adjust : {"none", "bonferroni", "holm"}, default="bonferroni"
+    p_adjust : {"none", "bonferroni", "holm"}, default="holm"
         Korreksjon for multiple testing av de parvise t-testene.
-    alpha : float, default=0.05
-        Familywise signifikansnivå. Med Bonferroni er terskelen
-        alpha / antall tester.
 
     Returns
     -------
@@ -3873,9 +3890,8 @@ def print_optimizer_loss_table(
 
         ttest_table["Adjusted p value"] = adjusted_p_values
 
-    ttest_table["Bonferroni threshold"] = alpha / number_of_tests
-    ttest_table[f"Significant at {alpha}"] = (
-        ttest_table["Adjusted p value"] < alpha
+    ttest_table["Significant at 0.05"] = (
+        ttest_table["Adjusted p value"] < 0.05
     )
 
     print("\nPairwise paired t-tests for validation loss")
@@ -3898,6 +3914,7 @@ def print_optimizer_loss_table(
 
 
 def print_rnn_dataset_sizes(data):
+    """LLM Assisted (UiO GPT)"""
     """
     Print dataset sizes and the RNN feature structure.
 
